@@ -186,12 +186,32 @@ async function placeOrder(symbol, deltaNotional, price, mids, equity) {
   return true;
 }
 
+// predicted.gg re-checks its pair list daily; a delisted pair can only be
+// reduced. Refresh the live list every 6h and only open/add on listed pairs.
+let listed = null;
+let listedAt = 0;
+async function refreshListed() {
+  if (listed && Date.now() - listedAt < 6 * 3600 * 1000) return;
+  try {
+    const doc = await api('/v1/instruments?asset_class=fx');
+    const items = doc.items || doc.instruments || [];
+    if (items.length) {
+      listed = new Set(items.map(i => String(i.symbol)));
+      listedAt = Date.now();
+      log('instruments listed', [...listed].join(','));
+    }
+  } catch (err) {
+    log('instruments refresh failed, keeping previous list:', err.message);
+  }
+}
+
 async function tick() {
   const phase = marketPhase();
   if (phase === 'closed' || phase === 'pause' || phase === 'done') {
     log('market', phase, 'idle');
     return;
   }
+  await refreshListed();
   const [account, posList, mids] = await Promise.all([
     api('/v1/account'), api('/v1/positions'), tickerMids(),
   ]);
@@ -217,7 +237,8 @@ async function tick() {
   const targets = new Map();
   let gross = 0;
   for (const [symbol, kp] of UNIVERSE) {
-    const t = (phase === 'flatten' || state.halted)
+    const delisted = listed && !listed.has(symbol);
+    const t = (phase === 'flatten' || state.halted || delisted)
       ? 0 : signal(kp) * PER_PAIR_CAP * equity * scale;
     targets.set(symbol, t);
     gross += Math.abs(t);
